@@ -1,0 +1,10 @@
+.DS_Store
+.venv/
+__pycache__/
+.claude/
+node_modules/
+# rebuilt by the scripts, see "Make it again" in the README
+renders/
+data/*.json
+data/dem/
+data/board/

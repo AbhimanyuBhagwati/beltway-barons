@@ -1,0 +1,24 @@
+// Plays a whole game as a person would: every human move is a real mouse click on the page. The computer brain only picks WHAT to click.
+// node tools/drive.mjs test/play.mjs OUT     env: SEED, SPEED (default 30), URL, PEOPLE=2 for two human players
+const U = process.env.URL || 'http://127.0.0.1:8830', SEED = process.env.SEED || 7, SPEED = process.env.SPEED || 30, PEOPLE = +(process.env.PEOPLE || 1);
+const LAY = `(()=>{const bad=[],W=innerWidth,H=innerHeight,r=s=>{const e=document.querySelector(s);if(!e||e.hidden)return null;const b=e.getBoundingClientRect();return b.width?b:null},hit=(a,b)=>a&&b&&a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1;for(const s of['#players','#top','#tools','#dock','#card']){const b=r(s);if(b&&(b.left<-1||b.top<-1||b.right>W+1||b.bottom>H+1))bad.push(s+' leaves the window')}for(const[a,b]of[['#players','#top'],['#top','#tools'],['#dock','#card'],['#players','#dock'],['#card','#tools'],['#top','#dock']])if(hit(r(a),r(b)))bad.push(a+' overlaps '+b);return bad})()`;
+export default async p => {
+  const seen = {}, lay = new Set, n = { roll: 0, move: 0, act: 0, deals: 0 }, shot = async k => { if (!process.env.NOSHOTS && !seen[k]) { seen[k] = 1; await p.wait(500); await p.shot(k); } };
+  await p.goto(`${U}/index.html?seed=${SEED}&fast=${SPEED}`); await p.until('document.body.dataset.ready', 40000); await p.wait(1200);
+  if (PEOPLE > 1) await p.eval(`(()=>{const s=document.querySelector('[data-s="1"]');s.value='0';s.dispatchEvent(new Event('change'))})()`); await p.clickSel('#start');
+  const t0 = Date.now(); let last = '', same = Date.now(), worst = 0;
+  for (;;) {
+    const s = await p.eval(`(()=>{const w=window.__game,g=w.g;if(!g)return{k:'wait'};const r=g.round;if(document.querySelector('.rank'))return{k:'done',r};if(document.querySelector('#yes'))return{k:'ask',r};if(w.busy||w.G.cur(g).ai||g.phase==='over')return{k:'wait',r,sig:JSON.stringify([g.round,g.turn,g.phase,g.crews]),ai:w.G.cur(g).ai};return{k:g.phase,r,sig:JSON.stringify([g.round,g.turn,g.phase,g.crews,g.players[g.turn].cash])}})()`);
+    if (p.errors.length) throw new Error('page error: ' + p.errors.join(' | ')); if (s.sig !== last) { last = s.sig; same = Date.now(); } else if (Date.now() - same > 25000) { await p.shot('stuck'); throw new Error('stuck at ' + JSON.stringify(s)); }
+    if (Date.now() - t0 > 100000) throw new Error('too slow, reached round ' + s.r); worst = Math.max(worst, await p.eval('window.__game.world.frameMs'));
+    if (s.k === 'done') { await shot('z-final'); break; } if (s.k === 'wait') { if (s.r && s.r % 3 === 0) await shot(`r${s.r}-watch`); await p.wait(90); continue; } (await p.eval(LAY)).forEach(x => lay.add(s.k + ': ' + x));
+    if (s.k === 'ask') { await shot('ask-deal'); n.deals++; await p.clickSel(n.deals % 2 ? '#yes' : '#no'); await p.wait(200); continue; }
+    if (s.k === 'roll') { await shot(`r${s.r}-turn`); await p.clickSel('#roll'); n.roll++; await p.wait(150); }
+    else if (s.k === 'move') { const m = await p.eval(`(()=>{const w=window.__game,m=w.AI.chooseMove(w.g);return{to:m.to,g:m.how==='drive'?'d'+m.die:m.how==='metro'?'m':m.how==='express'?'x':'s'}})()`); await p.clickSel('#g-' + m.g); if (m.g === 's') { await p.wait(200); continue; } await p.wait(1100); await shot(m.g === 'm' ? 'move-metro' : 'move-drive');
+      const pos = await p.eval(`(()=>{const e=document.querySelector('.lb[data-id="${m.to}"]').getBoundingClientRect(),x=e.left+e.width/2,y=e.top+e.height/2,h=document.elementFromPoint(x,y);return[x,y,!!h?.closest('.lb[data-id="${m.to}"]')]})()`); if (!pos[2]) lay.add('label hidden: ' + m.to);
+      if (pos[2]) await p.click(pos[0], pos[1]); else { const q = await p.eval(`window.__game.world.toScreen('${m.to}',.5)`); await p.click(q[0], q[1]); } n.move++; await p.wait(150); if (await p.eval('window.__game.g.phase==="move"&&!window.__game.busy')) { lay.add('click missed: ' + m.to); await p.eval(`document.querySelector('.lb[data-id="${m.to}"]').click()`); } }
+    else if (s.k === 'act') { const a = await p.eval(`(()=>{const w=window.__game,c=w.G.can(w.g);for(const a of w.AI.chooseActs(w.g)){if(a.a==='build'?c.build.includes(a.id):a.a==='work'?c.work:a.a==='buy'?c.canBuy:a.a==='buyout'?c.canBuyout:0)return a}return{a:'end'}})()`); await shot('act'); if (a.a === 'build') { await p.clickSel('#build'); await p.wait(250); await shot('build'); await p.clickSel('#b-' + a.id); } else await p.clickSel('#' + a.a); n.act++; await p.wait(150); }
+    else await p.wait(90);
+  }
+  const r = await p.eval(`window.__game.g.players.map((q,i)=>q.name+' '+window.__game.G.worth(window.__game.g,i)).join(', ')`); console.log(`PASS full game, seed ${SEED}, ${PEOPLE} people: ${JSON.stringify(n)} in ${((Date.now() - t0) / 1000).toFixed(0)} s | ${r} | slowest smoothed frame ${worst.toFixed(1)} ms`); console.log(lay.size ? 'LAYOUT: ' + [...lay].join('; ') : 'layout clean');
+};
